@@ -231,20 +231,6 @@ async def test_apoc_cover_ids_are_parameters():
 
 
 @pytest.mark.asyncio
-async def test_get_nodes_inputs_are_parameters():
-    from PLATER.services.util.graph_backends.base import GraphInterface
-    backend = RecordingBackend(response=[{'result': {}}])
-    graph_interface = GraphInterface._GraphInterface(backend)
-    attribute_types = {"x'}] RETURN 1 //": "biolink:Attribute"}
-    await graph_interface.get_nodes(HOSTILE_IDS, ["x'] RETURN 1 //"], attribute_types, convert_to_dict=True)
-    query, parameters = backend.calls[0]
-    assert parameters == {'node_ids': HOSTILE_IDS,
-                          'core_attributes': ["x'] RETURN 1 //"],
-                          'attr_types': attribute_types}
-    assert 'RETURN 1' not in query
-
-
-@pytest.mark.asyncio
 async def test_mini_schema_ids_are_parameters():
     from PLATER.services.util.graph_backends.base import GraphInterface
     backend = RecordingBackend(response=[])

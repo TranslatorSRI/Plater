@@ -127,6 +127,13 @@ async def reasoner_api(
     # use lookup as the default workflow
     workflows = request_json.get('workflow') or [{"id": "lookup"}]
     workflow_ids = {wkfl['id']: wkfl for wkfl in workflows}
+    if 'annotate_nodes' in workflow_ids:
+        # the annotate_nodes workflow was removed, say so instead of ignoring it or returning the message unchanged
+        return CustomORJSONResponse(status_code=400,
+                                    content={"message": "The annotate_nodes workflow operation is no longer "
+                                                        "supported by this service. Supported operations are "
+                                                        "lookup and overlay_connect_knodes."},
+                                    media_type="application/json")
     try:
         if 'lookup' in workflow_ids:
             do_subclassing = subclass and HAS_SUBCLASS_EDGES
@@ -136,10 +143,6 @@ async def reasoner_api(
         elif 'overlay_connect_knodes' in workflow_ids:
             overlay = Overlay(graph_interface=graph_interface)
             response_message = await overlay.connect_k_nodes(request_json['message'])
-            request_json.update({'message': response_message, 'workflow': workflows})
-        elif 'annotate_nodes' in workflow_ids:
-            overlay = Overlay(graph_interface=graph_interface)
-            response_message = await overlay.annotate_node(request_json['message'])
             request_json.update({'message': response_message, 'workflow': workflows})
     except (InvalidPredicateError, InvalidQualifierError, InvalidQualifierValueError, UnsupportedError, NoPossibleResultsException) as e:
         return CustomORJSONResponse(status_code=422, content={"message": str(e)}, media_type="application/json")

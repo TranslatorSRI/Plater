@@ -227,3 +227,18 @@ async def test_one_hop_rejects_unsafe_filters():
         for param in ("predicate", "category"):
             response = await ac.get("/edges/CHEBI:11492", params={param: "x`]-(m) RETURN 1 //"})
             assert response.status_code == 422
+
+
+@pytest.mark.asyncio
+async def test_annotate_nodes_workflow_not_supported():
+    trapi_request = {"message": {"query_graph": {"nodes": {"n0": {"ids": ["CHEBI:11492"]}}, "edges": {}}},
+                     "workflow": [{"id": "annotate_nodes"}]}
+    async with AsyncClient(transport=ASGITransport(app=APP), base_url="http://test") as ac:
+        response = await ac.post("/query", json=trapi_request)
+        # still refused when it is combined with a supported operation
+        trapi_request["workflow"].insert(0, {"id": "lookup"})
+        combined_response = await ac.post("/query", json=trapi_request)
+    for r in (response, combined_response):
+        assert r.status_code == 400
+        assert "annotate_nodes" in r.json()["message"]
+        assert "no longer supported" in r.json()["message"]

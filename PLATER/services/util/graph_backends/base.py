@@ -408,39 +408,6 @@ class GraphInterface:
             apoc_cover_kg_edges, element_id_to_edge_id = transform_edges_list(result_edges)
             return apoc_cover_kg_edges
 
-        async def get_nodes(self, node_ids: list, core_attributes: list, attr_types: dict, **kwargs):
-            """
-            Returns a map of node id to categories, name and attributes for the nodes with the given ids.
-            :param node_ids: list of node ids
-            :param core_attributes: list of node property names to leave out of the attributes
-            :param attr_types: map of node property name to attribute type id
-            """
-            query = """
-            UNWIND $node_ids as id
-            match (n:`biolink:NamedThing`{id: id})
-            return apoc.map.fromLists(
-                [n IN collect(DISTINCT n) | n.id], 
-                [
-                    n IN collect(DISTINCT n)| {
-                            categories: labels(n),
-                            name: n.name,
-                            attributes: [
-                                key in apoc.coll.subtract(keys(n), $core_attributes)
-                                | 
-                                {
-                                    original_attribute_name: key, 
-                                    value: n[key],
-                                    attribute_type_id: COALESCE($attr_types[key], "NA")                                    
-                                }                                
-                                ]
-                            }
-                ]) as result
-            """
-            query_parameters = {'node_ids': list(node_ids),
-                                'core_attributes': list(core_attributes),
-                                'attr_types': dict(attr_types)}
-            return await self.backend.run(query, query_parameters=query_parameters, **kwargs)
-
         async def close(self):
             await self.backend.close()
 
