@@ -341,43 +341,6 @@ class GraphInterface:
                 otel_span.add_event("neo4j_query_end")
             return cypher_results
 
-        async def get_examples(self,
-                         subject_node_type,
-                         object_node_type=None,
-                         predicate=None,
-                         num_examples=1,
-                         use_qualifiers=False):
-            """
-            Returns an example for source node only if target is not specified, if target is specified a sample one hop
-            is returned.
-            :param subject_node_type: Node type of the source node.
-            :type subject_node_type: str
-            :param object_node_type: Node type of the target node.
-            :type object_node_type: str
-            :param predicate: Predicate curie for the edge.
-            :type predicate: str
-            :param num_examples: The maximum number of examples returned.
-            :type num_examples: int
-            :return: A single source node value if target is not provided. If target is provided too, a triplet.
-            :rtype:
-            """
-            qualifiers_check = " WHERE edge.qualified_predicate IS NOT NULL " if use_qualifiers else ""
-            if object_node_type and predicate:
-                query = f"MATCH (subject:`{subject_node_type}`)-[edge:`{predicate}`]->(object:`{object_node_type}`) " \
-                        f"{qualifiers_check} return subject, edge, object limit {num_examples}"
-                response = await self.backend.run(query, convert_to_dict=True)
-                return response
-            elif object_node_type:
-                query = f"MATCH (subject:`{subject_node_type}`)-[edge]->(object:`{object_node_type}`) " \
-                        f"{qualifiers_check} return subject, edge, object limit {num_examples}"
-                response = await self.backend.run(query, convert_to_dict=True)
-                return response
-            else:
-                query = f"MATCH (subject:`{subject_node_type}`) " \
-                        f"return subject limit {num_examples}"
-                response = await self.backend.run(query, convert_to_dict=True)
-                return response
-
         def supports_apoc(self) -> bool:
             """
             Returns true if apoc is supported by backend database.

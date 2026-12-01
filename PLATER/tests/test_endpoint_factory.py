@@ -66,12 +66,6 @@ class MockGraphInterface(GraphInterface):
             "errors": []
         }
 
-    async def get_examples(self, source, target=None):
-        single_hop_triplets_file_path = os.path.join(os.path.dirname(__file__), 'data', 'single_hop_triplets.json')
-        with open(single_hop_triplets_file_path) as j_file:
-            triplets = json.load(j_file)
-        return reduce(lambda x, y: x + [y[0]], triplets, [])
-
 
 def _graph_interface():
     return MockGraphInterface('host', 'port', ('neo4j', 'pass'))
