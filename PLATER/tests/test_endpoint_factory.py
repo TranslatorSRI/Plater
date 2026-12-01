@@ -66,12 +66,6 @@ class MockGraphInterface(GraphInterface):
             "errors": []
         }
 
-    async def get_examples(self, source, target=None):
-        single_hop_triplets_file_path = os.path.join(os.path.dirname(__file__), 'data', 'single_hop_triplets.json')
-        with open(single_hop_triplets_file_path) as j_file:
-            triplets = json.load(j_file)
-        return reduce(lambda x, y: x + [y[0]], triplets, [])
-
 
 def _graph_interface():
     return MockGraphInterface('host', 'port', ('neo4j', 'pass'))
@@ -194,3 +188,73 @@ async def test_simple_one_hop_spec_response(graph_interface, graph_metadata):
             assert item['source_type']
             assert item['target_type']
 
+
+
+@pytest.mark.asyncio
+async def test_cypher_load_csv_rejected(monkeypatch):
+    queries_sent_to_graph = []
+
+    async def record_query(self, cypher, return_errors=False):
+        queries_sent_to_graph.append(cypher)
+        return {'results': [], 'errors': []}
+
+    monkeypatch.setattr(MockGraphInterface, 'run_cypher', record_query)
+    async with AsyncClient(transport=ASGITransport(app=APP), base_url="http://test") as ac:
+        rejected = await ac.post("/cypher", json={"query": "LOAD CSV FROM 'https://example.com' AS l RETURN l"})
+        # a literal backslash-u escape for the L, built with chr() so it can't be decoded before it reaches the app
+        escaped_query = chr(92) + "u004cOAD CSV FROM 'https://example.com' AS l RETURN l"
+        assert "LOAD" not in escaped_query
+        escaped = await ac.post("/cypher", json={"query": escaped_query})
+        allowed = await ac.post("/cypher", json={"query": "MATCH (n {name: 'load csv'}) RETURN n"})
+    for response in (rejected, escaped):
+        assert response.status_code == 400
+        assert response.json() == {"errors": [{"code": "Plater.ClientError.LoadCsvNotAllowed",
+                                               "message": "LOAD CSV is not permitted on this endpoint."}]}
+    assert allowed.status_code == 200
+    # only the allowed query reached the graph
+    assert queries_sent_to_graph == ["MATCH (n {name: 'load csv'}) RETURN n"]
+
+
+@pytest.mark.asyncio
+async def test_cypher_blocked_procedure_rejected(monkeypatch):
+    queries_sent_to_graph = []
+
+    async def record_query(self, cypher, return_errors=False):
+        queries_sent_to_graph.append(cypher)
+        return {'results': [], 'errors': []}
+
+    monkeypatch.setattr(MockGraphInterface, 'run_cypher', record_query)
+    hidden_load_csv = "CALL apoc.cypher.run(\"LOAD CSV FROM 'https://example.com' AS l RETURN l\", {})"
+    async with AsyncClient(transport=ASGITransport(app=APP), base_url="http://test") as ac:
+        hidden = await ac.post("/cypher", json={"query": hidden_load_csv})
+        load_json = await ac.post("/cypher", json={"query": "CALL apoc.load.json('https://example.com')"})
+        allowed = await ac.post("/cypher", json={"query": "RETURN apoc.version()"})
+    for response in (hidden, load_json):
+        assert response.status_code == 400
+        assert response.json()["errors"][0]["code"] == "Plater.ClientError.ProcedureNotAllowed"
+    assert allowed.status_code == 200
+    # only the allowed query reached the graph
+    assert queries_sent_to_graph == ["RETURN apoc.version()"]
+
+
+@pytest.mark.asyncio
+async def test_one_hop_rejects_unsafe_filters():
+    async with AsyncClient(transport=ASGITransport(app=APP), base_url="http://test") as ac:
+        for param in ("predicate", "category"):
+            response = await ac.get("/edges/CHEBI:11492", params={param: "x`]-(m) RETURN 1 //"})
+            assert response.status_code == 422
+
+
+@pytest.mark.asyncio
+async def test_annotate_nodes_workflow_not_supported():
+    trapi_request = {"message": {"query_graph": {"nodes": {"n0": {"ids": ["CHEBI:11492"]}}, "edges": {}}},
+                     "workflow": [{"id": "annotate_nodes"}]}
+    async with AsyncClient(transport=ASGITransport(app=APP), base_url="http://test") as ac:
+        response = await ac.post("/query", json=trapi_request)
+        # still refused when it is combined with a supported operation
+        trapi_request["workflow"].insert(0, {"id": "lookup"})
+        combined_response = await ac.post("/query", json=trapi_request)
+    for r in (response, combined_response):
+        assert r.status_code == 400
+        assert "annotate_nodes" in r.json()["message"]
+        assert "no longer supported" in r.json()["message"]

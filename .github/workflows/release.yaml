@@ -13,30 +13,30 @@ jobs:
         runs-on: ubuntu-latest
         steps:
             - name: Check out the repo
-              uses: actions/checkout@v4
+              uses: actions/checkout@v7
             - name: Get the version
               id: get_version
-              run: echo ::set-output name=VERSION::${GITHUB_REF/refs\/tags\//}
+              run: echo "VERSION=${GITHUB_REF/refs\/tags\//}" >> "$GITHUB_OUTPUT"
             - name: Extract metadata (tags, labels) for Docker
               id: meta_base_image
-              uses: docker/metadata-action@v5
+              uses: docker/metadata-action@v6
               with:
                 images:
                     ghcr.io/${{ github.repository }}
             - name: Extract metadata (tags, labels) for Docker
               id: meta_clustered_image
-              uses: docker/metadata-action@v5
+              uses: docker/metadata-action@v6
               with:
                 images:
                     ghcr.io/${{ github.repository }}-clustered
             - name: Login to ghcr
-              uses: docker/login-action@v3
+              uses: docker/login-action@v4
               with:
                   registry: ${{ env.REGISTRY }}
                   username: ${{ github.actor }}
                   password: ${{ secrets.GITHUB_TOKEN }}
             - name: Build and push base image
-              uses: docker/build-push-action@v5
+              uses: docker/build-push-action@v7
               with:
                   context: ./PLATER/
                   push: true
@@ -44,7 +44,7 @@ jobs:
                   labels: ${{ steps.meta_base_image.outputs.labels }}
                   build-args: VERSION=${{ steps.get_version.outputs.VERSION }}
             - name: Build and push clustered image
-              uses: docker/build-push-action@v5
+              uses: docker/build-push-action@v7
               with:
                   context: ./PLATER/plater-clustered-docker
                   push: true

@@ -1,7 +1,7 @@
 """FastAPI app."""
 import neo4j
 
-from fastapi import Body, Depends, FastAPI, Response, Request, Path, Query
+from fastapi import Body, Depends, FastAPI, HTTPException, Response, Request, Path, Query
 from fastapi.responses import ORJSONResponse, RedirectResponse
 from typing import Any, Dict, List
 from pydantic import ValidationError
@@ -19,6 +19,7 @@ from PLATER.services.util.api_utils import (
 )
 from PLATER.services.util.attribute_mapping import ATTRIBUTE_SKIP_LIST, ATTRIBUTE_TYPES
 from PLATER.services.util.bl_helper import BLHelper, get_bl_helper
+from PLATER.services.util.cypher_guard import contains_blocked_procedure, contains_load_csv, is_safe_name
 from PLATER.services.util.graph_backends.base import GraphInterface
 from PLATER.services.util.metadata import get_graph_metadata, GraphMetadata
 from PLATER.services.util.overlay import Overlay
@@ -126,6 +127,13 @@ async def reasoner_api(
     # use lookup as the default workflow
     workflows = request_json.get('workflow') or [{"id": "lookup"}]
     workflow_ids = {wkfl['id']: wkfl for wkfl in workflows}
+    if 'annotate_nodes' in workflow_ids:
+        # the annotate_nodes workflow was removed, say so instead of ignoring it or returning the message unchanged
+        return CustomORJSONResponse(status_code=400,
+                                    content={"message": "The annotate_nodes workflow operation is no longer "
+                                                        "supported by this service. Supported operations are "
+                                                        "lookup and overlay_connect_knodes."},
+                                    media_type="application/json")
     try:
         if 'lookup' in workflow_ids:
             do_subclassing = subclass and HAS_SUBCLASS_EDGES
@@ -135,10 +143,6 @@ async def reasoner_api(
         elif 'overlay_connect_knodes' in workflow_ids:
             overlay = Overlay(graph_interface=graph_interface)
             response_message = await overlay.connect_k_nodes(request_json['message'])
-            request_json.update({'message': response_message, 'workflow': workflows})
-        elif 'annotate_nodes' in workflow_ids:
-            overlay = Overlay(graph_interface=graph_interface)
-            response_message = await overlay.annotate_node(request_json['message'])
             request_json.update({'message': response_message, 'workflow': workflows})
     except (InvalidPredicateError, InvalidQualifierError, InvalidQualifierValueError, UnsupportedError, NoPossibleResultsException) as e:
         return CustomORJSONResponse(status_code=422, content={"message": str(e)}, media_type="application/json")
@@ -185,6 +189,20 @@ async def cypher(
 ) -> CustomORJSONResponse:
     """Handle cypher."""
     request = request.dict()
+    if contains_load_csv(request["query"]):
+        # LOAD CSV would make the graph database fetch a URL or read a local file on behalf of the caller
+        logger.warning("Rejected a /cypher request containing LOAD CSV.")
+        error_response = {"errors": [{"code": "Plater.ClientError.LoadCsvNotAllowed",
+                                      "message": "LOAD CSV is not permitted on this endpoint."}]}
+        return CustomORJSONResponse(status_code=400, content=error_response, media_type="application/json")
+    if contains_blocked_procedure(request["query"]):
+        # these APOC and GDS procedures run Cypher passed as text (which could hide LOAD CSV) or fetch files and URLs
+        logger.warning("Rejected a /cypher request using a blocked procedure.")
+        error_response = {"errors": [{"code": "Plater.ClientError.ProcedureNotAllowed",
+                                      "message": "This procedure or function is not permitted on this endpoint. "
+                                                 "GDS procedures and APOC procedures that run Cypher from text or "
+                                                 "load external data are blocked."}]}
+        return CustomORJSONResponse(status_code=400, content=error_response, media_type="application/json")
     try:
         results = await graph_interface.run_cypher(
             request["query"]
@@ -287,6 +305,10 @@ async def one_hop(
     """Retrieve one-hop edges connected to `curie` with the predicate `predicate`
     connected to nodes with the category `category`. Use limit and offset for pagination in the queries.
     If count_only is true, only return how many edges there are."""
+
+    for name in (predicate, category):
+        if name and not is_safe_name(name):
+            raise HTTPException(status_code=422, detail=f"Invalid predicate or category: {name}")
 
     if predicate:
         if not predicate.startswith('biolink'):

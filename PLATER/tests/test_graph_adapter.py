@@ -199,3 +199,43 @@ def test_memgraph_backend_capabilities():
     backend = MemgraphBackend(host="localhost", port="7687")
     assert backend.supports_element_id is False
     assert backend.supports_apoc() is False
+
+
+class RecordingBackend:
+    """A backend that records the query text and parameters it is given instead of running them."""
+    supports_element_id = True
+
+    def __init__(self, response):
+        self.response = response
+        self.calls = []
+
+    async def run(self, query, query_parameters=None, **kwargs):
+        self.calls.append((query, query_parameters))
+        return self.response
+
+
+# ids as a caller could send them in a TRAPI message, written to break out of a quoted string in a query
+HOSTILE_IDS = ["x'] RETURN 1 //", 'x"] RETURN 1 //', "x" + chr(92) + "u0027] RETURN 1 //", "x`"]
+
+
+@pytest.mark.asyncio
+async def test_apoc_cover_ids_are_parameters():
+    from PLATER.services.util.graph_backends.base import GraphInterface
+    backend = RecordingBackend(response=[{'apoc_cover_edges': []}])
+    graph_interface = GraphInterface._GraphInterface(backend)
+    await graph_interface.run_apoc_cover(HOSTILE_IDS)
+    query, parameters = backend.calls[0]
+    assert parameters == {'ids': HOSTILE_IDS}
+    assert '$ids' in query
+    assert 'RETURN 1' not in query
+
+
+@pytest.mark.asyncio
+async def test_mini_schema_ids_are_parameters():
+    from PLATER.services.util.graph_backends.base import GraphInterface
+    backend = RecordingBackend(response=[])
+    graph_interface = GraphInterface._GraphInterface(backend)
+    await graph_interface.get_mini_schema('x"}) RETURN 1 //', None)
+    query, parameters = backend.calls[0]
+    assert parameters == {'source_id': 'x"}) RETURN 1 //'}
+    assert 'RETURN 1' not in query

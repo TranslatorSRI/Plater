@@ -8,6 +8,7 @@ from reasoner_transpiler.cypher import transform_edges_list
 from PLATER.services.config import config
 from PLATER.services.util.logutil import LoggingUtil
 from PLATER.services.util.bl_helper import get_biolink_model_toolkit
+from PLATER.services.util.cypher_guard import is_safe_name
 
 logger = LoggingUtil.init_logging(__name__,
                                   config.get('logging_level'),
@@ -142,8 +143,8 @@ class GraphInterface:
             :param target_id:
             :return:
             """
-            source_id_syntaxed = f"{{id: \"{source_id}\"}}" if source_id else ''
-            target_id_syntaxed = f"{{id: \"{target_id}\"}}" if target_id else ''
+            source_id_syntaxed = "{id: $source_id}" if source_id else ''
+            target_id_syntaxed = "{id: $target_id}" if target_id else ''
             query = f"""
                             MATCH (a{source_id_syntaxed})-[x]->(b{target_id_syntaxed}) WITH
                                 [la in labels(a) where la <> 'Concept'] as source_label,
@@ -151,7 +152,12 @@ class GraphInterface:
                                 type(x) as predicate
                             RETURN DISTINCT source_label, predicate, target_label
                         """
-            response = await self.backend.run(query, convert_to_dict=True)
+            query_parameters = {}
+            if source_id:
+                query_parameters['source_id'] = source_id
+            if target_id:
+                query_parameters['target_id'] = target_id
+            response = await self.backend.run(query, convert_to_dict=True, query_parameters=query_parameters)
             return response
 
         async def get_node(self, curie: str) -> dict:
@@ -232,6 +238,10 @@ class GraphInterface:
             it's connected to
             :rtype: list
             """
+            # predicate and category are placed into the query text, so they must not be able to break out of it
+            for name in (predicate, category):
+                if name and not is_safe_name(name):
+                    raise ValueError(f'Invalid predicate or category: {name!r}')
             query = f'MATCH (n:`biolink:NamedThing`{{id: $node_id}})'
             query += f'-[r:`{predicate}`]-' if predicate else '-[r]-'
             query += f'(m:`{category}`)' if category else '(m) '
@@ -331,43 +341,6 @@ class GraphInterface:
                 otel_span.add_event("neo4j_query_end")
             return cypher_results
 
-        async def get_examples(self,
-                         subject_node_type,
-                         object_node_type=None,
-                         predicate=None,
-                         num_examples=1,
-                         use_qualifiers=False):
-            """
-            Returns an example for source node only if target is not specified, if target is specified a sample one hop
-            is returned.
-            :param subject_node_type: Node type of the source node.
-            :type subject_node_type: str
-            :param object_node_type: Node type of the target node.
-            :type object_node_type: str
-            :param predicate: Predicate curie for the edge.
-            :type predicate: str
-            :param num_examples: The maximum number of examples returned.
-            :type num_examples: int
-            :return: A single source node value if target is not provided. If target is provided too, a triplet.
-            :rtype:
-            """
-            qualifiers_check = " WHERE edge.qualified_predicate IS NOT NULL " if use_qualifiers else ""
-            if object_node_type and predicate:
-                query = f"MATCH (subject:`{subject_node_type}`)-[edge:`{predicate}`]->(object:`{object_node_type}`) " \
-                        f"{qualifiers_check} return subject, edge, object limit {num_examples}"
-                response = await self.backend.run(query, convert_to_dict=True)
-                return response
-            elif object_node_type:
-                query = f"MATCH (subject:`{subject_node_type}`)-[edge]->(object:`{object_node_type}`) " \
-                        f"{qualifiers_check} return subject, edge, object limit {num_examples}"
-                response = await self.backend.run(query, convert_to_dict=True)
-                return response
-            else:
-                query = f"MATCH (subject:`{subject_node_type}`) " \
-                        f"return subject limit {num_examples}"
-                response = await self.backend.run(query, convert_to_dict=True)
-                return response
-
         def supports_apoc(self) -> bool:
             """
             Returns true if apoc is supported by backend database.
@@ -381,46 +354,22 @@ class GraphInterface:
             :param ids:
             :return: dictionary of edges and source and target nodes ids
             """
-            query = f"""
+            query = """
                     MATCH (node:`biolink:NamedThing`)
                     USING INDEX node:`biolink:NamedThing`(id)
-                    WHERE node.id in {ids}
+                    WHERE node.id in $ids
                     WITH collect(node) as nodes
                     CALL apoc.algo.cover(nodes) yield rel
                     WITH [elementId(rel), startNode(rel).id, type(rel), endNode(rel).id, properties(rel)] as row
                     return collect(row) as apoc_cover_edges
                     """
-            result = await self.backend.run(query, convert_to_dict=True)
+            result = await self.backend.run(query, convert_to_dict=True, query_parameters={'ids': list(ids)})
             result_edges = result[0]['apoc_cover_edges']
             # utilize the transpiler function to transform the list of edges into a map TRAPI edges
             # apoc_cover_kg_edges is a dict like {edge_id: trapi_edge}
             # element_id_to_edge_id is a mapping of neo4j element_id to edge_id but in this case we won't use it
             apoc_cover_kg_edges, element_id_to_edge_id = transform_edges_list(result_edges)
             return apoc_cover_kg_edges
-
-        async def get_nodes(self, node_ids, core_attributes, attr_types, **kwargs):
-            query = f"""
-            UNWIND {node_ids} as id
-            match (n:`biolink:NamedThing`{{id: id}})
-            return apoc.map.fromLists(
-                [n IN collect(DISTINCT n) | n.id], 
-                [
-                    n IN collect(DISTINCT n)| {{
-                            categories: labels(n),
-                            name: n.name,
-                            attributes: [
-                                key in apoc.coll.subtract(keys(n), {core_attributes})
-                                | 
-                                {{
-                                    original_attribute_name: key, 
-                                    value: n[key],
-                                    attribute_type_id: COALESCE({attr_types}[key], "NA")                                    
-                                }}                                
-                                ]
-                            }}
-                ]) as result
-            """
-            return await self.backend.run(query, **kwargs)
 
         async def close(self):
             await self.backend.close()
