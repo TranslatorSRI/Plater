@@ -2,7 +2,6 @@ from PLATER.services.util.graph_backends.base import GraphInterface
 from PLATER.services.util.question import Question
 from reasoner_transpiler.attributes import ATTRIBUTE_TYPES
 from reasoner_transpiler.cypher import transform_attributes
-import reasoner_transpiler.cypher_expression as cypher_expression
 
 
 class Overlay:
@@ -102,14 +101,10 @@ class Overlay:
 
     async def annotate_node(self, message):
         node_ids = list(message['knowledge_graph'].get('nodes').keys())
-        node_ids = cypher_expression.dumps(node_ids)
-        # skip RESERVED_NODE_PROPS from being returned in attributes array
-        # core_properties = cypher_expression.dumps(RESERVED_NODE_PROPS)
-        # mapping for attributes
-        attribute_types = cypher_expression.dumps(ATTRIBUTE_TYPES)
+        # the ids and attribute types are passed to the graph as query parameters, not written into the query text
         response = await self.graph_interface.get_nodes(node_ids,
                                                         [],
-                                                        attribute_types,
+                                                        ATTRIBUTE_TYPES,
                                                         convert_to_dict=True)[0]
         response = {
             node_id: transform_attributes(node) for node_id, node in response.items()

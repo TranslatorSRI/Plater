@@ -391,16 +391,16 @@ class GraphInterface:
             :param ids:
             :return: dictionary of edges and source and target nodes ids
             """
-            query = f"""
+            query = """
                     MATCH (node:`biolink:NamedThing`)
                     USING INDEX node:`biolink:NamedThing`(id)
-                    WHERE node.id in {ids}
+                    WHERE node.id in $ids
                     WITH collect(node) as nodes
                     CALL apoc.algo.cover(nodes) yield rel
                     WITH [elementId(rel), startNode(rel).id, type(rel), endNode(rel).id, properties(rel)] as row
                     return collect(row) as apoc_cover_edges
                     """
-            result = await self.backend.run(query, convert_to_dict=True)
+            result = await self.backend.run(query, convert_to_dict=True, query_parameters={'ids': list(ids)})
             result_edges = result[0]['apoc_cover_edges']
             # utilize the transpiler function to transform the list of edges into a map TRAPI edges
             # apoc_cover_kg_edges is a dict like {edge_id: trapi_edge}
@@ -408,29 +408,38 @@ class GraphInterface:
             apoc_cover_kg_edges, element_id_to_edge_id = transform_edges_list(result_edges)
             return apoc_cover_kg_edges
 
-        async def get_nodes(self, node_ids, core_attributes, attr_types, **kwargs):
-            query = f"""
-            UNWIND {node_ids} as id
-            match (n:`biolink:NamedThing`{{id: id}})
+        async def get_nodes(self, node_ids: list, core_attributes: list, attr_types: dict, **kwargs):
+            """
+            Returns a map of node id to categories, name and attributes for the nodes with the given ids.
+            :param node_ids: list of node ids
+            :param core_attributes: list of node property names to leave out of the attributes
+            :param attr_types: map of node property name to attribute type id
+            """
+            query = """
+            UNWIND $node_ids as id
+            match (n:`biolink:NamedThing`{id: id})
             return apoc.map.fromLists(
                 [n IN collect(DISTINCT n) | n.id], 
                 [
-                    n IN collect(DISTINCT n)| {{
+                    n IN collect(DISTINCT n)| {
                             categories: labels(n),
                             name: n.name,
                             attributes: [
-                                key in apoc.coll.subtract(keys(n), {core_attributes})
+                                key in apoc.coll.subtract(keys(n), $core_attributes)
                                 | 
-                                {{
+                                {
                                     original_attribute_name: key, 
                                     value: n[key],
-                                    attribute_type_id: COALESCE({attr_types}[key], "NA")                                    
-                                }}                                
+                                    attribute_type_id: COALESCE($attr_types[key], "NA")                                    
+                                }                                
                                 ]
-                            }}
+                            }
                 ]) as result
             """
-            return await self.backend.run(query, **kwargs)
+            query_parameters = {'node_ids': list(node_ids),
+                                'core_attributes': list(core_attributes),
+                                'attr_types': dict(attr_types)}
+            return await self.backend.run(query, query_parameters=query_parameters, **kwargs)
 
         async def close(self):
             await self.backend.close()
