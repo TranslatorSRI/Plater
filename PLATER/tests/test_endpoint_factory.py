@@ -216,6 +216,28 @@ async def test_cypher_load_csv_rejected(monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_cypher_blocked_procedure_rejected(monkeypatch):
+    queries_sent_to_graph = []
+
+    async def record_query(self, cypher, return_errors=False):
+        queries_sent_to_graph.append(cypher)
+        return {'results': [], 'errors': []}
+
+    monkeypatch.setattr(MockGraphInterface, 'run_cypher', record_query)
+    hidden_load_csv = "CALL apoc.cypher.run(\"LOAD CSV FROM 'https://example.com' AS l RETURN l\", {})"
+    async with AsyncClient(transport=ASGITransport(app=APP), base_url="http://test") as ac:
+        hidden = await ac.post("/cypher", json={"query": hidden_load_csv})
+        load_json = await ac.post("/cypher", json={"query": "CALL apoc.load.json('https://example.com')"})
+        allowed = await ac.post("/cypher", json={"query": "RETURN apoc.version()"})
+    for response in (hidden, load_json):
+        assert response.status_code == 400
+        assert response.json()["errors"][0]["code"] == "Plater.ClientError.ProcedureNotAllowed"
+    assert allowed.status_code == 200
+    # only the allowed query reached the graph
+    assert queries_sent_to_graph == ["RETURN apoc.version()"]
+
+
+@pytest.mark.asyncio
 async def test_one_hop_rejects_unsafe_filters():
     async with AsyncClient(transport=ASGITransport(app=APP), base_url="http://test") as ac:
         for param in ("predicate", "category"):

@@ -19,7 +19,7 @@ from PLATER.services.util.api_utils import (
 )
 from PLATER.services.util.attribute_mapping import ATTRIBUTE_SKIP_LIST, ATTRIBUTE_TYPES
 from PLATER.services.util.bl_helper import BLHelper, get_bl_helper
-from PLATER.services.util.cypher_guard import contains_load_csv, is_safe_name
+from PLATER.services.util.cypher_guard import contains_blocked_procedure, contains_load_csv, is_safe_name
 from PLATER.services.util.graph_backends.base import GraphInterface
 from PLATER.services.util.metadata import get_graph_metadata, GraphMetadata
 from PLATER.services.util.overlay import Overlay
@@ -194,6 +194,14 @@ async def cypher(
         logger.warning("Rejected a /cypher request containing LOAD CSV.")
         error_response = {"errors": [{"code": "Plater.ClientError.LoadCsvNotAllowed",
                                       "message": "LOAD CSV is not permitted on this endpoint."}]}
+        return CustomORJSONResponse(status_code=400, content=error_response, media_type="application/json")
+    if contains_blocked_procedure(request["query"]):
+        # these APOC and GDS procedures run Cypher passed as text (which could hide LOAD CSV) or fetch files and URLs
+        logger.warning("Rejected a /cypher request using a blocked procedure.")
+        error_response = {"errors": [{"code": "Plater.ClientError.ProcedureNotAllowed",
+                                      "message": "This procedure or function is not permitted on this endpoint. "
+                                                 "GDS procedures and APOC procedures that run Cypher from text or "
+                                                 "load external data are blocked."}]}
         return CustomORJSONResponse(status_code=400, content=error_response, media_type="application/json")
     try:
         results = await graph_interface.run_cypher(
