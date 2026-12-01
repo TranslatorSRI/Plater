@@ -194,3 +194,36 @@ async def test_simple_one_hop_spec_response(graph_interface, graph_metadata):
             assert item['source_type']
             assert item['target_type']
 
+
+
+@pytest.mark.asyncio
+async def test_cypher_load_csv_rejected(monkeypatch):
+    queries_sent_to_graph = []
+
+    async def record_query(self, cypher, return_errors=False):
+        queries_sent_to_graph.append(cypher)
+        return {'results': [], 'errors': []}
+
+    monkeypatch.setattr(MockGraphInterface, 'run_cypher', record_query)
+    async with AsyncClient(transport=ASGITransport(app=APP), base_url="http://test") as ac:
+        rejected = await ac.post("/cypher", json={"query": "LOAD CSV FROM 'https://example.com' AS l RETURN l"})
+        # a literal backslash-u escape for the L, built with chr() so it can't be decoded before it reaches the app
+        escaped_query = chr(92) + "u004cOAD CSV FROM 'https://example.com' AS l RETURN l"
+        assert "LOAD" not in escaped_query
+        escaped = await ac.post("/cypher", json={"query": escaped_query})
+        allowed = await ac.post("/cypher", json={"query": "MATCH (n {name: 'load csv'}) RETURN n"})
+    for response in (rejected, escaped):
+        assert response.status_code == 400
+        assert response.json() == {"errors": [{"code": "Plater.ClientError.LoadCsvNotAllowed",
+                                               "message": "LOAD CSV is not permitted on this endpoint."}]}
+    assert allowed.status_code == 200
+    # only the allowed query reached the graph
+    assert queries_sent_to_graph == ["MATCH (n {name: 'load csv'}) RETURN n"]
+
+
+@pytest.mark.asyncio
+async def test_one_hop_rejects_unsafe_filters():
+    async with AsyncClient(transport=ASGITransport(app=APP), base_url="http://test") as ac:
+        for param in ("predicate", "category"):
+            response = await ac.get("/edges/CHEBI:11492", params={param: "x`]-(m) RETURN 1 //"})
+            assert response.status_code == 422

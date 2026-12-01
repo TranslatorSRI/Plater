@@ -8,6 +8,7 @@ from reasoner_transpiler.cypher import transform_edges_list
 from PLATER.services.config import config
 from PLATER.services.util.logutil import LoggingUtil
 from PLATER.services.util.bl_helper import get_biolink_model_toolkit
+from PLATER.services.util.cypher_guard import is_safe_name
 
 logger = LoggingUtil.init_logging(__name__,
                                   config.get('logging_level'),
@@ -142,8 +143,8 @@ class GraphInterface:
             :param target_id:
             :return:
             """
-            source_id_syntaxed = f"{{id: \"{source_id}\"}}" if source_id else ''
-            target_id_syntaxed = f"{{id: \"{target_id}\"}}" if target_id else ''
+            source_id_syntaxed = "{id: $source_id}" if source_id else ''
+            target_id_syntaxed = "{id: $target_id}" if target_id else ''
             query = f"""
                             MATCH (a{source_id_syntaxed})-[x]->(b{target_id_syntaxed}) WITH
                                 [la in labels(a) where la <> 'Concept'] as source_label,
@@ -151,7 +152,12 @@ class GraphInterface:
                                 type(x) as predicate
                             RETURN DISTINCT source_label, predicate, target_label
                         """
-            response = await self.backend.run(query, convert_to_dict=True)
+            query_parameters = {}
+            if source_id:
+                query_parameters['source_id'] = source_id
+            if target_id:
+                query_parameters['target_id'] = target_id
+            response = await self.backend.run(query, convert_to_dict=True, query_parameters=query_parameters)
             return response
 
         async def get_node(self, curie: str) -> dict:
@@ -232,6 +238,10 @@ class GraphInterface:
             it's connected to
             :rtype: list
             """
+            # predicate and category are placed into the query text, so they must not be able to break out of it
+            for name in (predicate, category):
+                if name and not is_safe_name(name):
+                    raise ValueError(f'Invalid predicate or category: {name!r}')
             query = f'MATCH (n:`biolink:NamedThing`{{id: $node_id}})'
             query += f'-[r:`{predicate}`]-' if predicate else '-[r]-'
             query += f'(m:`{category}`)' if category else '(m) '

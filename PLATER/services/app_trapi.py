@@ -1,7 +1,7 @@
 """FastAPI app."""
 import neo4j
 
-from fastapi import Body, Depends, FastAPI, Response, Request, Path, Query
+from fastapi import Body, Depends, FastAPI, HTTPException, Response, Request, Path, Query
 from fastapi.responses import ORJSONResponse, RedirectResponse
 from typing import Any, Dict, List
 from pydantic import ValidationError
@@ -19,6 +19,7 @@ from PLATER.services.util.api_utils import (
 )
 from PLATER.services.util.attribute_mapping import ATTRIBUTE_SKIP_LIST, ATTRIBUTE_TYPES
 from PLATER.services.util.bl_helper import BLHelper, get_bl_helper
+from PLATER.services.util.cypher_guard import contains_load_csv, is_safe_name
 from PLATER.services.util.graph_backends.base import GraphInterface
 from PLATER.services.util.metadata import get_graph_metadata, GraphMetadata
 from PLATER.services.util.overlay import Overlay
@@ -185,6 +186,12 @@ async def cypher(
 ) -> CustomORJSONResponse:
     """Handle cypher."""
     request = request.dict()
+    if contains_load_csv(request["query"]):
+        # LOAD CSV would make the graph database fetch a URL or read a local file on behalf of the caller
+        logger.warning("Rejected a /cypher request containing LOAD CSV.")
+        error_response = {"errors": [{"code": "Plater.ClientError.LoadCsvNotAllowed",
+                                      "message": "LOAD CSV is not permitted on this endpoint."}]}
+        return CustomORJSONResponse(status_code=400, content=error_response, media_type="application/json")
     try:
         results = await graph_interface.run_cypher(
             request["query"]
@@ -287,6 +294,10 @@ async def one_hop(
     """Retrieve one-hop edges connected to `curie` with the predicate `predicate`
     connected to nodes with the category `category`. Use limit and offset for pagination in the queries.
     If count_only is true, only return how many edges there are."""
+
+    for name in (predicate, category):
+        if name and not is_safe_name(name):
+            raise HTTPException(status_code=422, detail=f"Invalid predicate or category: {name}")
 
     if predicate:
         if not predicate.startswith('biolink'):
